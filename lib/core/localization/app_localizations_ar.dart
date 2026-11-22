@@ -439,6 +439,9 @@ class AppLocalizationsAr extends AppLocalizations {
   String get allPriorities => 'كل التصنيفات';
 
   @override
+  String get tasksLoadFailed => 'تعذّر تحميل المهام';
+
+  @override
   String get filter => 'فلترة';
 
   @override

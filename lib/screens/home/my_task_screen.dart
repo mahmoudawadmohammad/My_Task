@@ -1,19 +1,19 @@
-import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:my_task/core/localization/app_localizations.dart';
+import 'package:my_task/data/models/user_model.dart';
 import 'package:my_task/data/services/auth_service.dart';
-//import 'package:flutter_gen/gen_l10n/app_localizations.dart';
-import '../../widgets/app_drawer.dart';
+
 import '../../data/models/task_model.dart';
 import '../../data/services/task_service.dart';
-import '../create_task/create_task_screen.dart';
-import '../../widgets/task_card.dart';
-import 'dart:io';
-import 'package:my_task/data/models/user_model.dart';
+import '../../widgets/app_drawer.dart';
 import '../../widgets/profile_bottom_sheet.dart';
-import 'package:image_picker/image_picker.dart';
+import '../../widgets/task_card.dart';
+import '../create_task/create_task_screen.dart';
 import '../notifications/notifications_screen.dart';
-import 'dart:async'; // 👈 مهم عشان StreamSubscription
 
 class MyTaskScreen extends StatefulWidget {
   const MyTaskScreen({super.key});
@@ -28,6 +28,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
   final ImagePicker _imagePicker = ImagePicker();
   final Color primaryBlue = const Color(0xFF5B9BD5);
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
   // null = "الكل" | DateTime = تاريخ محدد
   DateTime? selectedDate;
   bool _isUploadingImage = false;
@@ -37,21 +38,85 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
   bool _isSelectionMode = false;
   final Set<String> _selectedTaskIds = {};
 
-  // 👇 متغيرات الكاش
+  // ============ الكاش وحالة التحميل ============
   List<TaskModel> _cachedTasks = [];
   StreamSubscription<List<TaskModel>>? _tasksSubscription;
+
+  /// true فقط قبل وصول أول نتيجة من الـ Stream.
+  bool _isLoadingTasks = true;
+
+  /// رسالة خطأ الـ Stream إن حصلت (مثل permission-denied).
+  String? _tasksError;
 
   @override
   void initState() {
     super.initState();
-    // 👇 الاشتراك في Stream في الخلفية
-    _tasksSubscription = _taskService.getAllTasksStream().listen((tasks) {
-      if (mounted) {
+    _subscribeToTasks();
+  }
+
+  /// 👇 اشتراك موحّد في الـ Stream (يُستخدم في initState وفي السحب للتحديث)
+  void _subscribeToTasks() {
+    _tasksSubscription?.cancel();
+    _tasksSubscription = _taskService.getAllTasksStream().listen(
+          (tasks) {
+        if (!mounted) return;
         setState(() {
           _cachedTasks = tasks;
+          _isLoadingTasks = false;
+          _tasksError = null;
         });
-      }
-    });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() {
+          _isLoadingTasks = false;
+          _tasksError = error.toString();
+        });
+      },
+    );
+  }
+
+  /// 👇 السحب للتحديث: يعيد الاشتراك وينتظر أول نتيجة جديدة
+  Future<void> _refreshTasks() async {
+    if (mounted) {
+      setState(() {
+        _isLoadingTasks = _cachedTasks.isEmpty; // سبينر فقط إن كانت فارغة
+        _tasksError = null;
+      });
+    }
+
+    final completer = Completer<void>();
+
+    // إلغاء الاشتراك القديم والاشتراك من جديد
+    await _tasksSubscription?.cancel();
+    _tasksSubscription = _taskService.getAllTasksStream().listen(
+          (tasks) {
+        if (!mounted) return;
+        setState(() {
+          _cachedTasks = tasks;
+          _isLoadingTasks = false;
+          _tasksError = null;
+        });
+        if (!completer.isCompleted) completer.complete();
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() {
+          _isLoadingTasks = false;
+          _tasksError = error.toString();
+        });
+        if (!completer.isCompleted) completer.complete();
+      },
+    );
+
+    // مهلة أمان: لا نترك مؤشر السحب معلّقاً أكثر من 8 ثوانٍ
+    return completer.future.timeout(
+      const Duration(seconds: 8),
+      onTimeout: () {
+        if (!mounted) return;
+        if (!completer.isCompleted) completer.complete();
+      },
+    );
   }
 
   @override
@@ -59,6 +124,10 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     _tasksSubscription?.cancel();
     super.dispose();
   }
+
+  // ============================================================
+  //                       منطق التحديد
+  // ============================================================
 
   void _toggleSelectionMode() {
     setState(() {
@@ -82,19 +151,19 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
   void _selectAllTasks() {
     if (_cachedTasks.isEmpty) return;
     setState(() {
-      // نحدد المهام الظاهرة حالياً (بعد فلترة التاريخ والتصنيف)
       final filtered = _getFilteredTasks();
       if (_selectedTaskIds.length == filtered.length) {
         _selectedTaskIds.clear();
         _isSelectionMode = false;
       } else {
-        _selectedTaskIds.addAll(filtered.map((t) => t.id));
+        _selectedTaskIds
+          ..clear()
+          ..addAll(filtered.map((t) => t.id));
         _isSelectionMode = true;
       }
     });
   }
 
-  // 👇 دالة مساعدة لفلترة المهام (نفس المنطق داخل _buildDateBarAndTasks)
   List<TaskModel> _getFilteredTasks() {
     List<TaskModel> filteredTasks;
     if (selectedDate == null) {
@@ -140,6 +209,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
       for (final id in _selectedTaskIds) {
         await _taskService.deleteTask(id);
       }
+      if (!mounted) return;
       setState(() {
         _selectedTaskIds.clear();
         _isSelectionMode = false;
@@ -147,7 +217,10 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     }
   }
 
-  // ============ عرض الملف الشخصي ============
+  // ============================================================
+  //                       الملف الشخصي
+  // ============================================================
+
   Future<void> _showProfile() async {
     final user = await _authService.getCurrentUserData();
     if (user == null || !mounted) return;
@@ -163,13 +236,11 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
-// ============ عرض خيارات تغيير الصورة ============
   Future<void> _showImagePickerOptions() async {
     final l10n = AppLocalizations.of(context)!;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryBlue = const Color(0xFF5B9BD5);
-    final textColor = isDark ? Colors.white : const Color(0xFF1A1A1A);
-    final sheetColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
+    final theme = Theme.of(context);
+    final textColor = theme.colorScheme.onSurface;
+    final sheetColor = theme.colorScheme.surface;
 
     showModalBottomSheet(
       context: context,
@@ -211,7 +282,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
               _pickerOption(
                 icon: Icons.camera_alt_rounded,
                 label: l10n.takePhoto,
-                primaryBlue: primaryBlue,
+                color: primaryBlue,
                 textColor: textColor,
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -221,7 +292,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
               _pickerOption(
                 icon: Icons.photo_library_rounded,
                 label: l10n.chooseFromGallery,
-                primaryBlue: primaryBlue,
+                color: primaryBlue,
                 textColor: textColor,
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -231,7 +302,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
               _pickerOption(
                 icon: Icons.delete_outline_rounded,
                 label: l10n.removePhoto,
-                primaryBlue: Colors.red.shade400,
+                color: Colors.red.shade400,
                 textColor: textColor,
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -246,11 +317,10 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
-// ============ خيار واحد في القائمة ============
   Widget _pickerOption({
     required IconData icon,
     required String label,
-    required Color primaryBlue,
+    required Color color,
     required Color textColor,
     required VoidCallback onTap,
   }) {
@@ -263,10 +333,10 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: primaryBlue.withOpacity(0.12),
+                color: color.withOpacity(0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Icon(icon, color: primaryBlue, size: 22),
+              child: Icon(icon, color: color, size: 22),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -290,7 +360,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
-// ============ اختيار ورفع الصورة ============
   Future<void> _pickAndUploadImage(ImageSource source) async {
     final l10n = AppLocalizations.of(context)!;
 
@@ -331,7 +400,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     }
   }
 
-// ============ حذف الصورة ============
   Future<void> _removeProfileImage() async {
     final l10n = AppLocalizations.of(context)!;
 
@@ -359,12 +427,17 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     }
   }
 
+  // ============================================================
+  //                          BUILD
+  // ============================================================
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final isArabic = Localizations.localeOf(context).languageCode == 'ar';
-    final bgColor = isDark ? const Color(0xFF121212) : const Color(0xFFF5F7FB);
+    final bgColor = theme.scaffoldBackgroundColor;
 
     return Scaffold(
       key: _scaffoldKey,
@@ -372,7 +445,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
       drawer: const AppDrawer(),
       body: Stack(
         children: [
-          // ================== الخلفية الزرقاء ==================
           Container(
             height: 350,
             decoration: BoxDecoration(
@@ -383,235 +455,16 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
               ),
             ),
           ),
-
-          // ================== المحتوى ==================
           SafeArea(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ---------- الهيدر ----------
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                  child: Row(
-                    children: [
-                      if (_isSelectionMode) ...[
-                        // ============ وضع التحديد ============
-                        _squareIconButton(
-                          icon: Icons.close_rounded,
-                          onTap: _toggleSelectionMode,
-                        ),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            l10n.selectedCount(_selectedTaskIds.length),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        _squareIconButton(
-                          icon: Icons.select_all_rounded,
-                          onTap: _selectAllTasks,
-                        ),
-                        const SizedBox(width: 8),
-                        _squareIconButton(
-                          icon: Icons.delete_rounded,
-                          onTap: _deleteSelectedTasks,
-                        ),
-                      ] else ...[
-                        // ============ الوضع العادي ============
-                        _squareIconButton(
-                          icon: Icons.menu_rounded,
-                          onTap: () {
-                            _scaffoldKey.currentState?.openDrawer();
-                          },
-                        ),
-                        const SizedBox(width: 12),
-                        _squareIconButton(
-                          icon: Icons.notifications_none_rounded,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const NotificationsScreen(),
-                              ),
-                            );
-                          },
-                        ),
-                        const SizedBox(width: 12),
-                        // 👇 زر تفعيل وضع التحديد
-                        _squareIconButton(
-                          icon: Icons.checklist_rounded,
-                          onTap: () {
-                            setState(() {
-                              _isSelectionMode = true;
-                              _selectedTaskIds.clear();
-                            });
-                          },
-                        ),
-                        const Spacer(),
-                        StreamBuilder<UserModel?>(
-                          stream: _authService.getCurrentUserStream(),
-                          builder: (context, snapshot) {
-                            final user = snapshot.data;
-                            final photoUrl = user?.photoUrl;
-
-                            return GestureDetector(
-                              onTap: _showProfile,
-                              onLongPress: _showImagePickerOptions,
-                              child: Stack(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(2),
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white.withOpacity(0.6),
-                                        width: 2,
-                                      ),
-                                    ),
-                                    child: CircleAvatar(
-                                      radius: 22,
-                                      backgroundColor:
-                                      Colors.white.withOpacity(0.2),
-                                      backgroundImage:
-                                      photoUrl != null && photoUrl.isNotEmpty
-                                          ? NetworkImage(photoUrl)
-                                          : null,
-                                      child: photoUrl == null ||
-                                          photoUrl.isEmpty
-                                          ? const Icon(
-                                        Icons.person_rounded,
-                                        color: Colors.white,
-                                        size: 24,
-                                      )
-                                          : null,
-                                    ),
-                                  ),
-                                  if (_isUploadingImage)
-                                    Positioned.fill(
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: Colors.black.withOpacity(0.5),
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: const Center(
-                                          child: SizedBox(
-                                            width: 20,
-                                            height: 20,
-                                            child: CircularProgressIndicator(
-                                              color: Colors.white,
-                                              strokeWidth: 2,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-
+                _buildHeader(l10n),
                 const SizedBox(height: 25),
-
-                // ---------- العنوان + زر الإضافة ----------
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.appName,
-                            style: const TextStyle(
-                              fontSize: 30,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            l10n.today,
-                            style: TextStyle(
-                              fontSize: 15,
-                              color: Colors.white.withOpacity(0.85),
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const Spacer(),
-                      GestureDetector(
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const CreateTaskScreen(),
-                            ),
-                          );
-                        },
-                        child: Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.25),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: const Icon(
-                            Icons.add_rounded,
-                            color: Colors.white,
-                            size: 30,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
+                _buildTitleRow(l10n),
                 const SizedBox(height: 25),
-
-                // ================== قائمة المهام ==================
-                // 👇 نستخدم _cachedTasks بدل StreamBuilder
                 Expanded(
-                  child: _cachedTasks.isEmpty
-                      ? Column(
-                    children: [
-                      _buildDateBar(
-                        context: context,
-                        dates: const [],
-                        isDark: isDark,
-                        isArabic: isArabic,
-                        l10n: l10n,
-                      ),
-                      const Expanded(
-                        child: Center(
-                          child: CircularProgressIndicator(
-                            color: Color(0xFF5B9BD5),
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
-                      : _buildDateBarAndTasks(
-                    context: context,
-                    allTasks: _cachedTasks,
+                  child: _buildTasksArea(
                     isDark: isDark,
                     isArabic: isArabic,
                     l10n: l10n,
@@ -625,7 +478,330 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
-  // ============ بناء شريط التواريخ + قائمة المهام ============
+  // ---------- الهيدر ----------
+  Widget _buildHeader(AppLocalizations l10n) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+      child: Row(
+        children: [
+          if (_isSelectionMode) ...[
+            _squareIconButton(
+              icon: Icons.close_rounded,
+              onTap: _toggleSelectionMode,
+            ),
+            const SizedBox(width: 12),
+            Container(
+              padding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                l10n.selectedCount(_selectedTaskIds.length),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
+            ),
+            const Spacer(),
+            _squareIconButton(
+              icon: Icons.select_all_rounded,
+              onTap: _selectAllTasks,
+            ),
+            const SizedBox(width: 8),
+            _squareIconButton(
+              icon: Icons.delete_rounded,
+              onTap: _deleteSelectedTasks,
+            ),
+          ] else ...[
+            _squareIconButton(
+              icon: Icons.menu_rounded,
+              onTap: () => _scaffoldKey.currentState?.openDrawer(),
+            ),
+            const SizedBox(width: 12),
+            _squareIconButton(
+              icon: Icons.notifications_none_rounded,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const NotificationsScreen(),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(width: 12),
+            _squareIconButton(
+              icon: Icons.checklist_rounded,
+              onTap: () {
+                setState(() {
+                  _isSelectionMode = true;
+                  _selectedTaskIds.clear();
+                });
+              },
+            ),
+            const Spacer(),
+            _buildAvatar(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAvatar() {
+    return StreamBuilder<UserModel?>(
+      stream: _authService.getCurrentUserStream(),
+      builder: (context, snapshot) {
+        final user = snapshot.data;
+        final photoUrl = user?.photoUrl;
+
+        return GestureDetector(
+          onTap: _showProfile,
+          onLongPress: _showImagePickerOptions,
+          child: Stack(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Colors.white.withOpacity(0.6),
+                    width: 2,
+                  ),
+                ),
+                child: CircleAvatar(
+                  radius: 22,
+                  backgroundColor: Colors.white.withOpacity(0.2),
+                  backgroundImage:
+                  photoUrl != null && photoUrl.isNotEmpty
+                      ? NetworkImage(photoUrl)
+                      : null,
+                  child: photoUrl == null || photoUrl.isEmpty
+                      ? const Icon(
+                    Icons.person_rounded,
+                    color: Colors.white,
+                    size: 24,
+                  )
+                      : null,
+                ),
+              ),
+              if (_isUploadingImage)
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.5),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Center(
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTitleRow(AppLocalizations l10n) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.appName,
+                style: const TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.today,
+                style: TextStyle(
+                  fontSize: 15,
+                  color: Colors.white.withOpacity(0.85),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const Spacer(),
+          GestureDetector(
+            onTap: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const CreateTaskScreen()),
+              );
+            },
+            child: Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: Colors.white.withOpacity(0.25),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Icon(
+                Icons.add_rounded,
+                color: Colors.white,
+                size: 30,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------- منطقة المهام ----------
+  Widget _buildTasksArea({
+    required bool isDark,
+    required bool isArabic,
+    required AppLocalizations l10n,
+  }) {
+    // 1) تحميل أولي
+    if (_isLoadingTasks) {
+      return Column(
+        children: [
+          _buildDateBar(
+            context: context,
+            dates: const [],
+            isDark: isDark,
+            isArabic: isArabic,
+            l10n: l10n,
+          ),
+          const Expanded(
+            child: Center(
+              child: CircularProgressIndicator(color: Color(0xFF5B9BD5)),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // 2) خطأ
+    if (_tasksError != null) {
+      return Column(
+        children: [
+          _buildDateBar(
+            context: context,
+            dates: const [],
+            isDark: isDark,
+            isArabic: isArabic,
+            l10n: l10n,
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              color: primaryBlue,
+              onRefresh: _refreshTasks,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  SizedBox(
+                    height:
+                    MediaQuery.of(context).size.height * 0.5,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.error_outline_rounded,
+                                size: 55, color: Colors.red.shade400),
+                            const SizedBox(height: 12),
+                            Text(
+                              l10n.tasksLoadFailed,
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                                color: isDark
+                                    ? Colors.white
+                                    : Colors.black87,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _tasksError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: isDark
+                                    ? Colors.white54
+                                    : Colors.grey.shade600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // 3) لا توجد مهام مطلقاً
+    if (_cachedTasks.isEmpty) {
+      return Column(
+        children: [
+          _buildDateBar(
+            context: context,
+            dates: const [],
+            isDark: isDark,
+            isArabic: isArabic,
+            l10n: l10n,
+          ),
+          Expanded(
+            child: RefreshIndicator(
+              color: primaryBlue,
+              onRefresh: _refreshTasks,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  SizedBox(
+                    height:
+                    MediaQuery.of(context).size.height * 0.5,
+                    child: _emptyState(l10n, isDark),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // 4) قائمة المهام
+    return _buildDateBarAndTasks(
+      context: context,
+      allTasks: _cachedTasks,
+      isDark: isDark,
+      isArabic: isArabic,
+      l10n: l10n,
+    );
+  }
+
+  // ============ شريط التواريخ + قائمة المهام ============
   Widget _buildDateBarAndTasks({
     required BuildContext context,
     required List<TaskModel> allTasks,
@@ -633,7 +809,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     required bool isArabic,
     required AppLocalizations l10n,
   }) {
-    // 1) استخراج التواريخ الفريدة من المهام
     final Set<String> uniqueDatesSet = {};
     final List<DateTime> uniqueDates = [];
 
@@ -646,10 +821,8 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
       }
     }
 
-    // ترتيب التواريخ تصاعدياً
     uniqueDates.sort((a, b) => a.compareTo(b));
 
-    // فلترة حسب التاريخ
     List<TaskModel> filteredTasks;
     if (selectedDate == null) {
       filteredTasks = allTasks;
@@ -661,7 +834,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
       }).toList();
     }
 
-    // 👇 فلترة حسب التصنيف
     if (_selectedPriorityFilter != null) {
       filteredTasks = filteredTasks
           .where((task) => task.priority == _selectedPriorityFilter)
@@ -670,7 +842,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
 
     return Column(
       children: [
-        // شريط التواريخ
         _buildDateBar(
           context: context,
           dates: uniqueDates,
@@ -678,38 +849,51 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
           isArabic: isArabic,
           l10n: l10n,
         ),
-
         const SizedBox(height: 20),
-
-        // 👇 فلتر التصنيف
         _buildPriorityFilterBar(
           isDark: isDark,
           isArabic: isArabic,
           l10n: l10n,
         ),
-
         const SizedBox(height: 20),
-
-        // قائمة المهام
         Expanded(
           child: filteredTasks.isEmpty
-              ? _emptyState(l10n, isDark)
-              : ListView.builder(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 5,
+              ? RefreshIndicator(
+            color: primaryBlue,
+            onRefresh: _refreshTasks,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: [
+                SizedBox(
+                  height:
+                  MediaQuery.of(context).size.height * 0.45,
+                  child: _emptyState(l10n, isDark),
+                ),
+              ],
             ),
-            itemCount: filteredTasks.length,
-            itemBuilder: (context, index) {
-              final task = filteredTasks[index];
-              return TaskCard(
-                task: task,
-                primaryBlue: primaryBlue,
-                isSelectionMode: _isSelectionMode,
-                isSelected: _selectedTaskIds.contains(task.id),
-                onSelectToggle: () => _toggleTaskSelection(task.id),
-              );
-            },
+          )
+              : RefreshIndicator(
+            color: primaryBlue,
+            onRefresh: _refreshTasks,
+            child: ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 20,
+                vertical: 5,
+              ),
+              itemCount: filteredTasks.length,
+              itemBuilder: (context, index) {
+                final task = filteredTasks[index];
+                return TaskCard(
+                  task: task,
+                  primaryBlue: primaryBlue,
+                  isSelectionMode: _isSelectionMode,
+                  isSelected: _selectedTaskIds.contains(task.id),
+                  onSelectToggle: () =>
+                      _toggleTaskSelection(task.id),
+                );
+              },
+            ),
           ),
         ),
       ],
@@ -728,21 +912,14 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
       height: 70,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.only(left: 20, right: 10),
+        padding: const EdgeInsetsDirectional.only(start: 20, end: 10),
         children: [
-          // ---------- زر "الكل" ----------
           _buildDateChip(
             label: isArabic ? 'الكل' : 'All',
             subLabel: '📋',
             isSelected: selectedDate == null,
-            onTap: () {
-              setState(() {
-                selectedDate = null;
-              });
-            },
+            onTap: () => setState(() => selectedDate = null),
           ),
-
-          // ---------- التواريخ الفريدة ----------
           ...dates.map((date) {
             final isSelected = selectedDate != null &&
                 selectedDate!.year == date.year &&
@@ -753,11 +930,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
               label: date.day.toString().padLeft(2, '0'),
               subLabel: _getWeekdayShort(date, isArabic),
               isSelected: isSelected,
-              onTap: () {
-                setState(() {
-                  selectedDate = date;
-                });
-              },
+              onTap: () => setState(() => selectedDate = date),
             );
           }).toList(),
         ],
@@ -765,7 +938,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
-  // ============ شكل زر التاريخ الواحد ============
   Widget _buildDateChip({
     required String label,
     required String subLabel,
@@ -776,7 +948,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minWidth: 55),
-        margin: const EdgeInsets.only(right: 12),
+        margin: const EdgeInsetsDirectional.only(end: 12),
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: isSelected ? Colors.white : Colors.transparent,
@@ -814,7 +986,6 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
-  // ============ يوم الأسبوع المختصر ============
   String _getWeekdayShort(DateTime date, bool isArabic) {
     if (isArabic) {
       const days = ['إث', 'ثل', 'أر', 'خم', 'جم', 'سب', 'أح'];
@@ -885,6 +1056,7 @@ class _MyTaskScreenState extends State<MyTaskScreen> {
     );
   }
 
+  // ============ شريط فلترة الأولوية ============
   Widget _buildPriorityFilterBar({
     required bool isDark,
     required bool isArabic,

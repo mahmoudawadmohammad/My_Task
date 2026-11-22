@@ -440,6 +440,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get allPriorities => 'All Priorities';
 
   @override
+  String get tasksLoadFailed => 'Failed to load tasks';
+
+  @override
   String get filter => 'Filter';
 
   @override

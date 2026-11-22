@@ -142,6 +142,7 @@
       "priorityVeryImportant": "مهمة جداً",
       "filterByPriority": "فلترة حسب التصنيف",
         "allPriorities": "كل التصنيفات",
+        "tasksLoadFailed": "تعذّر تحميل المهام",
   "filter": "فلترة",
   "all": "الكل",
     "deleteTasksConfirm": "حذف {count} مهمة؟",

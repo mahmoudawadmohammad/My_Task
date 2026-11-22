@@ -950,6 +950,12 @@ abstract class AppLocalizations {
   /// **'All Priorities'**
   String get allPriorities;
 
+  /// No description provided for @tasksLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load tasks'**
+  String get tasksLoadFailed;
+
   /// No description provided for @filter.
   ///
   /// In en, this message translates to:

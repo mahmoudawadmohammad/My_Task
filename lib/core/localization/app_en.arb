@@ -142,6 +142,7 @@
       "priorityVeryImportant": "Very Important",
       "filterByPriority": "Filter by Priority",
       "allPriorities": "All Priorities",
+      "tasksLoadFailed": "Failed to load tasks",
   "filter": "Filter",
   "all": "All",
     "deleteTasksConfirm": "Delete {count} tasks?",
