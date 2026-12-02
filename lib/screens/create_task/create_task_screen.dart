@@ -223,6 +223,31 @@ class _CreateTaskScreenState extends State<CreateTaskScreen> {
     setState(() => _isLoading = true);
 
     try {
+      // 👇 نفحص التعارض أولاً
+      final hasConflict = await _taskService.hasTimeConflict(
+        date: _selectedDate,
+        startTime: _formatTime(_startTime),
+        endTime: _formatTime(_endTime),
+      );
+
+      if (hasConflict) {
+        if (!mounted) return;
+        final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isArabic
+                  ? '⚠️ هذا الوقت مستخدم بالفعل. يرجى اختيار وقت آخر.'
+                  : '⚠️ This time is already taken. Please choose another time.',
+            ),
+            backgroundColor: Colors.orange.shade600,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        setState(() => _isLoading = false);
+        return;
+      }
+
       await _taskService.addTask(
         title: _titleController.text,
         description: _descriptionController.text,

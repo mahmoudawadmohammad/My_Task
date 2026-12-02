@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../data/services/notification_service.dart';
 import '../../data/services/settings_service.dart';
+import '../../data/services/task_service.dart'; // 👈 أضفنا هاد
 
 class AppProvider extends ChangeNotifier {
   final SettingsService _settingsService;
@@ -41,15 +42,22 @@ class AppProvider extends ChangeNotifier {
     _notificationsEnabled = enabled;
     notifyListeners();
 
-    // 2. حفظ في SharedPreferences
+    // 2. حفظ في SharedPreferences (مهم: قبل أي عملية جدولة)
     await _settingsService.setNotificationsEnabled(enabled);
 
-    // 3. إذا ألغى التفعيل → نلغي كل الإشعارات المجدولة فوراً
-    if (!enabled) {
-      await NotificationService().cancelAllNotifications();
-      print('🔕 Notifications disabled - all scheduled notifications cancelled');
-    } else {
-      print('🔔 Notifications enabled');
+    // 3. تنفيذ الإجراء المناسب
+    try {
+      if (!enabled) {
+        // إلغاء التفعيل → ألغي كل الإشعارات المجدولة (مع الحفاظ على السجل)
+        await NotificationService().cancelAllNotifications(keepHistory: true);
+        print('🔕 Notifications disabled - all scheduled notifications cancelled');
+      } else {
+        // تفعيل → أعد جدولة كل المهام القديمة غير المكتملة
+        await TaskService().rescheduleAllTasksForCurrentUser();
+        print('🔔 Notifications enabled - tasks rescheduled');
+      }
+    } catch (e) {
+      debugPrint('❌ Error handling notifications toggle: $e');
     }
   }
 }

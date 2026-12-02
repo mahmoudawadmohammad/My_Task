@@ -223,6 +223,32 @@ class _EditTaskDialogState extends State<EditTaskDialog> {
     setState(() => _isLoading = true);
 
     try {
+      // 👇 نفحص التعارض أولاً (نستثني المهمة الحالية)
+      final hasConflict = await TaskService().hasTimeConflict(
+        date: _selectedDate,
+        startTime: _formatTime(_startTime),
+        endTime: _formatTime(_endTime),
+        excludeTaskId: widget.task.id,
+      );
+
+      if (hasConflict) {
+        if (!mounted) return;
+        final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isArabic
+                  ? '⚠️ هذا الوقت مستخدم بالفعل. يرجى اختيار وقت آخر.'
+                  : '⚠️ This time is already taken. Please choose another time.',
+            ),
+            backgroundColor: Colors.orange.shade600,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        setState(() => _isLoading = false);
+        return;
+      }
+
       await TaskService().updateFullTask(
         taskId: widget.task.id,
         title: _titleController.text,
@@ -231,6 +257,7 @@ class _EditTaskDialogState extends State<EditTaskDialog> {
         startTime: _formatTime(_startTime),
         endTime: _formatTime(_endTime),
         priority: _selectedPriority,
+       // isCompleted: widget.task.isCompleted, // 👈 السطر الجديد
       );
 
       if (!mounted) return;
@@ -355,7 +382,7 @@ class _EditTaskDialogState extends State<EditTaskDialog> {
 
                 const SizedBox(height: 16),
 
-                    // ============ التصنيف ============
+                // ============ التصنيف ============
                 _label(l10n.priority, subTextColor),
                 const SizedBox(height: 8),
                 Wrap(
